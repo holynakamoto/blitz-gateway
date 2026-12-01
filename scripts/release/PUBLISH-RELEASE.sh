@@ -29,9 +29,8 @@ fi
 
 # Step 2: Check if tag already exists
 if git rev-parse "$TAG" >/dev/null 2>&1; then
-    echo "⚠️  Tag $TAG already exists. Delete it first if you want to recreate:"
-    echo "   git tag -d $TAG"
-    echo "   git push origin :refs/tags/$TAG"
+    echo "❌ Tag $TAG already exists. Release tags must not be replaced."
+    echo "   Choose a new version so published release identities remain immutable."
     exit 1
 fi
 
@@ -68,10 +67,11 @@ echo "Monitor progress at:"
 echo "  https://github.com/holynakamoto/blitz-gateway/actions"
 echo ""
 echo "After workflows complete:"
-echo "  1. Make Docker images public:"
+echo "  1. Confirm the GitHub release is immutable and its .deb has a SHA-256 digest."
+echo "  2. Make Docker images public:"
 echo "     https://github.com/holynakamoto/blitz-gateway/pkgs/container/blitz-gateway"
-echo "  2. Test installation:"
-echo "     curl -fsSL https://raw.githubusercontent.com/holynakamoto/blitz-gateway/main/install.sh | sudo bash"
-echo "  3. Test Docker:"
+echo "  3. Download and inspect install.sh from $TAG, then test:"
+echo "     bash install.sh $TAG"
+echo "  4. Test Docker:"
 echo "     docker pull ghcr.io/holynakamoto/blitz-gateway:latest"
 

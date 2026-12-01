@@ -151,7 +151,7 @@ log_info "Step 4: Testing installation..."
 
 $VM_CMD "cd /tmp/blitz-install-test && \
     echo 'Testing install script...' && \
-    sudo bash -x install.sh 2>&1 | tee install.log" || {
+    bash -x install.sh 'v${VERSION#v}' 2>&1 | tee install.log" || {
     log_error "Installation failed"
     $VM_CMD "cat /tmp/blitz-install-test/install.log"
     exit 1

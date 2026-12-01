@@ -24,6 +24,12 @@ Ensure GitHub Actions has write access:
 - Repository → Settings → Actions → General
 - Under "Workflow permissions", enable "Read and write permissions"
 
+### Immutable GitHub Releases
+
+Enable release immutability in the repository settings before publishing. The
+installer rejects releases that GitHub reports as mutable or whose Debian asset
+does not include GitHub-generated SHA-256 metadata.
+
 ## Publishing a Release
 
 ### Step 1: Create Git Tag
@@ -89,12 +95,17 @@ When you push a tag starting with `v*.*.*`, GitHub Actions automatically:
 
 ### Option 2: GitHub Releases Only
 
-If not using PackageCloud, users can install from GitHub Releases:
+If not using PackageCloud, users can use the versioned installer for an
+immutable GitHub Release:
 
 ```bash
-# Manual download and install
-wget https://github.com/holynakamoto/blitz-gateway/releases/download/v0.6.0/blitz-gateway_0.6.0_amd64.deb
-sudo dpkg -i blitz-gateway_0.6.0_amd64.deb
+VERSION="v0.6.0"
+INSTALLER="blitz-gateway-install-${VERSION}.sh"
+curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSLo "$INSTALLER" \
+  "https://raw.githubusercontent.com/holynakamoto/blitz-gateway/${VERSION}/install.sh"
+less "$INSTALLER"
+bash "$INSTALLER" "$VERSION"
+rm -f "$INSTALLER"
 ```
 
 ## Docker Publishing
@@ -167,8 +178,9 @@ docker buildx build --platform linux/amd64,linux/arm64 \
 # If using PackageCloud
 curl https://packagecloud.io/holynakamoto/blitz-gateway/ubuntu/dists/
 
-# Check GitHub Release
-curl https://api.github.com/repos/holynakamoto/blitz-gateway/releases/latest
+# Check the pinned GitHub Release. Confirm `immutable` is true and the Debian
+# asset has a `sha256:` digest before advertising the release.
+curl https://api.github.com/repos/holynakamoto/blitz-gateway/releases/tags/v0.6.0
 ```
 
 ### Check Docker Images
@@ -205,7 +217,7 @@ docker inspect ghcr.io/holynakamoto/blitz-gateway:latest
 
 After first release:
 
-1. **Test installation**: `curl -fsSL ... | sudo bash`
+1. **Test installation**: Download and inspect the versioned installer, then run it with the matching release tag
 2. **Test Docker**: `docker pull ghcr.io/holynakamoto/blitz-gateway:latest`
 3. **Update documentation**: Link to installation methods
 4. **Announce release**: Update README, create announcement

@@ -1,6 +1,5 @@
 #!/bin/bash
-# Blitz Gateway Install Script
-# One-command install for Ubuntu 22.04 / 24.04
+# Blitz Gateway installer for immutable, version-pinned GitHub releases.
 
 set -euo pipefail
 
@@ -12,8 +11,9 @@ BLUE='\033[0;34m'
 NC='\033[0m' # No Color
 
 # Configuration
-REPO_URL="https://github.com/holynakamoto/blitz-gateway"
-REPO_API="https://api.github.com/repos/holynakamoto/blitz-gateway"
+REPO_SLUG="holynakamoto/blitz-gateway"
+REPO_URL="https://github.com/${REPO_SLUG}"
+REPO_API="https://api.github.com/repos/${REPO_SLUG}"
 
 log_info() {
     echo -e "${BLUE}[INFO]${NC} $1"
@@ -28,12 +28,38 @@ log_warning() {
 }
 
 log_error() {
-    echo -e "${RED}[ERROR]${NC} $1"
+    echo -e "${RED}[ERROR]${NC} $1" >&2
 }
 
-# Check if running as root
-if [ "$EUID" -ne 0 ]; then
-    log_error "Please run as root (use sudo)"
+usage() {
+    echo "Usage: $0 vVERSION"
+    echo "Example: $0 v0.6.0"
+    echo ""
+    echo "The requested GitHub release must be immutable and include a SHA-256"
+    echo "digest for blitz-gateway_VERSION_amd64.deb."
+}
+
+if [ "$#" -ne 1 ]; then
+    usage
+    exit 1
+fi
+
+RELEASE_TAG="$1"
+if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z][0-9A-Za-z.-]*)?$ ]]; then
+    log_error "Invalid release version: $RELEASE_TAG"
+    usage
+    exit 1
+fi
+
+for REQUIRED_COMMAND in curl python3 sha256sum awk mktemp dpkg apt-get; do
+    if ! command -v "$REQUIRED_COMMAND" >/dev/null 2>&1; then
+        log_error "Required command not found: $REQUIRED_COMMAND"
+        exit 1
+    fi
+done
+
+if [ "$EUID" -ne 0 ] && ! command -v sudo >/dev/null 2>&1; then
+    log_error "sudo is required when the installer is not run as root"
     exit 1
 fi
 
@@ -53,63 +79,112 @@ fi
 OS_CODENAME="$VERSION_CODENAME"
 log_info "Detected Ubuntu $OS_CODENAME"
 
-# Get latest release version
-log_info "Fetching latest release..."
-API_RESPONSE=$(curl -s -w "\n%{http_code}" "${REPO_API}/releases/latest")
-HTTP_CODE=$(echo "$API_RESPONSE" | tail -n1)
-API_BODY=$(echo "$API_RESPONSE" | sed '$d')
+VERSION_NUMBER="${RELEASE_TAG#v}"
+ASSET_NAME="blitz-gateway_${VERSION_NUMBER}_amd64.deb"
+RELEASE_API_URL="${REPO_API}/releases/tags/${RELEASE_TAG}"
+CURL_FLAGS=(
+    --proto '=https'
+    --proto-redir '=https'
+    --tlsv1.2
+    --fail
+    --silent
+    --show-error
+    --location
+)
 
-if [ "$HTTP_CODE" != "200" ]; then
-    if [ "$HTTP_CODE" == "404" ]; then
-        log_error "No releases found in the repository"
-        echo ""
-        log_info "This repository doesn't have any published releases yet."
-        echo "  To install Blitz Gateway, you can:"
-        echo "  1. Build from source: See ${REPO_URL}#readme"
-        echo "  2. Use Docker: docker pull ghcr.io/holynakamoto/blitz-gateway:latest"
-        echo "  3. Wait for an official release to be published"
-        echo ""
-        log_info "Check for releases: ${REPO_URL}/releases"
-    else
-        log_error "Failed to fetch latest release version (HTTP $HTTP_CODE)"
-        if echo "$API_BODY" | grep -q '"message"'; then
-            ERROR_MSG=$(echo "$API_BODY" | grep '"message":' | sed -E 's/.*"message":\s*"([^"]+)".*/\1/')
-            log_error "GitHub API error: $ERROR_MSG"
-        fi
-    fi
+log_info "Fetching immutable release metadata for ${RELEASE_TAG}..."
+if ! API_BODY=$(curl "${CURL_FLAGS[@]}" "$RELEASE_API_URL"); then
+    log_error "Failed to fetch release metadata for ${RELEASE_TAG}"
+    log_info "Release: ${REPO_URL}/releases/tag/${RELEASE_TAG}"
     exit 1
 fi
 
-LATEST_VERSION=$(echo "$API_BODY" | grep '"tag_name":' | sed -E 's/.*"([^"]+)".*/\1/' || echo "")
-if [ -z "$LATEST_VERSION" ]; then
-    log_error "Failed to parse release version from API response"
+# Parse the exact asset from structured metadata. The installer accepts only a
+# published immutable release and GitHub's SHA-256 digest for that asset.
+if ! RELEASE_DATA=$(
+    printf '%s' "$API_BODY" | python3 -c '
+import json
+import re
+import sys
+
+expected_tag, asset_name, repo_url = sys.argv[1:]
+
+try:
+    release = json.load(sys.stdin)
+except (json.JSONDecodeError, UnicodeDecodeError) as error:
+    raise SystemExit(f"Invalid GitHub release metadata: {error}")
+
+if release.get("tag_name") != expected_tag:
+    raise SystemExit("Release metadata did not match the requested version")
+if release.get("draft") is not False:
+    raise SystemExit("The requested release is not published")
+if release.get("immutable") is not True:
+    raise SystemExit("The requested release is mutable; refusing installation")
+
+assets = [asset for asset in release.get("assets", []) if asset.get("name") == asset_name]
+if len(assets) != 1:
+    raise SystemExit(f"Expected exactly one release asset named {asset_name}")
+
+asset = assets[0]
+if asset.get("state") != "uploaded":
+    raise SystemExit("The release asset is not fully uploaded")
+
+digest = asset.get("digest", "")
+if re.fullmatch(r"sha256:[0-9a-fA-F]{64}", digest) is None:
+    raise SystemExit("The release asset has no valid GitHub SHA-256 digest")
+
+expected_url = f"{repo_url}/releases/download/{expected_tag}/{asset_name}"
+if asset.get("browser_download_url") != expected_url:
+    raise SystemExit("The release asset download URL did not match the expected repository")
+
+print(digest.removeprefix("sha256:").lower(), expected_url, sep="\t")
+' "$RELEASE_TAG" "$ASSET_NAME" "$REPO_URL"
+); then
+    log_error "Release metadata verification failed"
     exit 1
 fi
 
-VERSION_NUMBER=${LATEST_VERSION#v}
-log_info "Latest version: $LATEST_VERSION"
-
-# Download .deb from GitHub Releases
-DEB_URL="${REPO_URL}/releases/download/${LATEST_VERSION}/blitz-gateway_${VERSION_NUMBER}_amd64.deb"
-TEMP_DEB=$(mktemp)
-
-log_info "Downloading Blitz Gateway ${LATEST_VERSION}..."
-curl -fsSL -o "$TEMP_DEB" "$DEB_URL" || {
-    log_error "Failed to download .deb package"
-    log_info "URL: $DEB_URL"
-    rm -f "$TEMP_DEB"
+IFS=$'\t' read -r EXPECTED_SHA256 DEB_URL <<< "$RELEASE_DATA"
+if [[ ! "$EXPECTED_SHA256" =~ ^[0-9a-f]{64}$ ]] || [ -z "$DEB_URL" ]; then
+    log_error "Release metadata parser returned invalid verification data"
     exit 1
+fi
+
+TEMP_DEB=$(mktemp --suffix=.deb)
+cleanup() {
+    rm -f -- "$TEMP_DEB"
 }
+trap cleanup EXIT
 
-# Install .deb package
-log_info "Installing package..."
-dpkg -i "$TEMP_DEB" || {
+log_info "Downloading Blitz Gateway ${RELEASE_TAG}..."
+if ! curl "${CURL_FLAGS[@]}" --output "$TEMP_DEB" "$DEB_URL"; then
+    log_error "Failed to download ${ASSET_NAME}"
+    exit 1
+fi
+
+ACTUAL_SHA256=$(sha256sum "$TEMP_DEB" | awk '{print $1}')
+if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+    log_error "Package SHA-256 digest does not match immutable release metadata"
+    log_error "Expected: $EXPECTED_SHA256"
+    log_error "Received: $ACTUAL_SHA256"
+    exit 1
+fi
+log_success "Verified package SHA-256: $EXPECTED_SHA256"
+
+# The documented path keeps release parsing and verification unprivileged.
+# Elevate only after the package is bound to the immutable release digest.
+if [ "$EUID" -eq 0 ]; then
+    ROOT_COMMAND=()
+else
+    ROOT_COMMAND=(sudo)
+fi
+
+log_info "Installing verified package..."
+"${ROOT_COMMAND[@]}" dpkg -i "$TEMP_DEB" || {
     log_info "Installing dependencies..."
-    apt-get install -yf
-    dpkg -i "$TEMP_DEB"
+    "${ROOT_COMMAND[@]}" apt-get install -yf
+    "${ROOT_COMMAND[@]}" dpkg -i "$TEMP_DEB"
 }
-
-rm -f "$TEMP_DEB"
 
 log_success "Blitz Gateway installed successfully!"
 
@@ -123,4 +198,3 @@ echo "  4. Check status: sudo systemctl status blitz-gateway"
 echo "  5. View logs: sudo journalctl -u blitz-gateway -f"
 echo ""
 log_info "Documentation: ${REPO_URL}"
-

@@ -30,11 +30,16 @@ That's it! This will:
 
 Already configured! GitHub Actions has write permissions automatically.
 
+### 3. Immutable Releases
+
+Enable release immutability in the repository settings. The installer refuses
+mutable releases and assets without GitHub-generated SHA-256 metadata.
+
 ## What Gets Published
 
 ### APT Package
 - **Location**: GitHub Releases + PackageCloud (if configured)
-- **Install**: `curl -fsSL ... | sudo bash`
+- **Install**: Inspect and run the installer from the selected immutable release tag
 - **File**: `blitz-gateway_0.6.0_amd64.deb`
 
 ### Docker Images
@@ -60,7 +65,13 @@ Docker images are private by default. Make them public:
 
 ```bash
 # APT
-curl -fsSL https://raw.githubusercontent.com/holynakamoto/blitz-gateway/main/install.sh | sudo bash
+VERSION="v0.6.0"
+INSTALLER="blitz-gateway-install-${VERSION}.sh"
+curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSLo "$INSTALLER" \
+  "https://raw.githubusercontent.com/holynakamoto/blitz-gateway/${VERSION}/install.sh"
+less "$INSTALLER"
+bash "$INSTALLER" "$VERSION"
+rm -f "$INSTALLER"
 
 # Docker
 docker pull ghcr.io/holynakamoto/blitz-gateway:latest

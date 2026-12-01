@@ -27,13 +27,23 @@ Blitz Gateway is an ultra-low-latency edge API gateway and reverse proxy written
 
 ## Installation
 
-### One-Command Install (Ubuntu 22.04 / 24.04)
+### Verified Install (Ubuntu 22.04 / 24.04)
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/holynakamoto/blitz-gateway/main/install.sh | sudo bash
+VERSION="v0.6.0"
+INSTALLER="blitz-gateway-install-${VERSION}.sh"
+curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSLo "$INSTALLER" \
+  "https://raw.githubusercontent.com/holynakamoto/blitz-gateway/${VERSION}/install.sh"
+less "$INSTALLER"
+bash "$INSTALLER" "$VERSION"
+rm -f "$INSTALLER"
 ```
 
-Installs Blitz Gateway as a systemd service. Configure and start:
+Choose a specific release that GitHub marks immutable and inspect the versioned
+installer before running it. The installer verifies GitHub's SHA-256 digest for
+the exact release asset before requesting root privileges and invoking `dpkg`.
+
+After installation, configure and start the systemd service:
 
 ```bash
 # Edit configuration
@@ -44,21 +54,6 @@ sudo systemctl start blitz-gateway
 
 # Enable on boot
 sudo systemctl enable blitz-gateway
-```
-
-### Manual APT Install
-
-```bash
-# Download .deb from GitHub Releases
-VERSION="0.6.0"
-wget https://github.com/holynakamoto/blitz-gateway/releases/download/v${VERSION}/blitz-gateway_${VERSION}_amd64.deb
-
-# Install
-sudo apt-get install ./blitz-gateway_${VERSION}_amd64.deb
-
-# Or install dependencies first if needed
-sudo apt-get install -y liburing2 libssl3
-sudo dpkg -i blitz-gateway_${VERSION}_amd64.deb
 ```
 
 ### Docker

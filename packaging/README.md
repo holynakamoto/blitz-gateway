@@ -1,6 +1,6 @@
 # Blitz Gateway Packaging
 
-Professional one-command install system for Ubuntu 22.04 / 24.04.
+Version-pinned, integrity-checked install system for Ubuntu 22.04 / 24.04.
 
 ## Package Structure
 
@@ -35,10 +35,20 @@ sudo dpkg -i dist/blitz-gateway_0.6.0_amd64.deb
 
 ### For Users
 
-**One-command install:**
+**Verified release install:**
 ```bash
-curl -fsSL https://raw.githubusercontent.com/holynakamoto/blitz-gateway/main/install.sh | sudo bash
+VERSION="v0.6.0"
+INSTALLER="blitz-gateway-install-${VERSION}.sh"
+curl --proto '=https' --proto-redir '=https' --tlsv1.2 -fsSLo "$INSTALLER" \
+  "https://raw.githubusercontent.com/holynakamoto/blitz-gateway/${VERSION}/install.sh"
+less "$INSTALLER"
+bash "$INSTALLER" "$VERSION"
+rm -f "$INSTALLER"
 ```
+
+Use a release that GitHub marks immutable and inspect the installer before
+running it. Installation stops unless the selected Debian asset matches the
+SHA-256 digest in GitHub's immutable release metadata.
 
 **After installation:**
 ```bash

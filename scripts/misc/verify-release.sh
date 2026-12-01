@@ -55,6 +55,33 @@ if [ "$RELEASE" = "exists" ]; then
     else
         echo "   ⚠️  Release has no assets"
     fi
+
+    RELEASE_INTEGRITY=$(curl -s "https://api.github.com/repos/${REPO}/releases/tags/${TAG}" | python3 -c '
+import json
+import re
+import sys
+
+version = sys.argv[1]
+release = json.load(sys.stdin)
+asset_name = f"blitz-gateway_{version}_amd64.deb"
+assets = [asset for asset in release.get("assets", []) if asset.get("name") == asset_name]
+digest = str(assets[0].get("digest", "")) if len(assets) == 1 else ""
+safe = (
+    release.get("tag_name") == f"v{version}"
+    and release.get("immutable") is True
+    and len(assets) == 1
+    and assets[0].get("state") == "uploaded"
+    and re.fullmatch(r"sha256:[0-9a-fA-F]{64}", digest) is not None
+)
+print("verified" if safe else "unsafe")
+' "${TAG#v}" 2>/dev/null || echo "unsafe")
+
+    if [ "$RELEASE_INTEGRITY" = "verified" ]; then
+        echo "   ✅ Release is immutable and the .deb has SHA-256 metadata"
+    else
+        echo "   ❌ Release is mutable or the .deb lacks SHA-256 metadata"
+        exit 1
+    fi
 else
     echo "   ⏳ Release not yet created"
 fi
@@ -79,8 +106,7 @@ echo ""
 # Check 4: Test installation (if release exists)
 if [ "$RELEASE" = "exists" ]; then
     echo "4️⃣  Testing installation..."
-    echo "   Run: curl -fsSL https://raw.githubusercontent.com/${REPO}/main/install.sh | sudo bash"
-    echo "   Or download: https://github.com/${REPO}/releases/download/${TAG}/blitz-gateway_${VERSION}_amd64.deb"
+    echo "   Download and inspect install.sh from ${TAG}, then run: bash install.sh ${TAG}"
 fi
 
 echo ""

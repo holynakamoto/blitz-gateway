@@ -19,6 +19,8 @@ pub const HandshakeState = enum {
 
 // QUIC Handshake Manager
 pub const QuicHandshake = struct {
+    pub const max_crypto_stream_bytes: usize = 64 * 1024;
+
     state: HandshakeState,
     quic_conn: *connection.QuicConnection,
     tls_conn: ?*anyopaque = null, // Disabled for PicoTLS migration
@@ -37,26 +39,72 @@ pub const QuicHandshake = struct {
         stream_id: u64,
         offset: u64 = 0,
         data: std.ArrayList(u8),
+        received: std.ArrayList(u8),
         allocator: std.mem.Allocator,
 
-        pub fn init(allocator: std.mem.Allocator, stream_id: u64) CryptoStream {
+        pub fn init(allocator: std.mem.Allocator, stream_id: u64) !CryptoStream {
+            var data = try std.ArrayList(u8).initCapacity(allocator, 1024);
+            errdefer data.deinit(allocator);
+
             return CryptoStream{
                 .stream_id = stream_id,
                 .allocator = allocator,
-                .data = std.ArrayList(u8).initCapacity(allocator, 1024) catch @panic("Failed to init crypto stream"),
+                .data = data,
+                .received = try std.ArrayList(u8).initCapacity(allocator, 1024),
             };
         }
 
         pub fn deinit(self: *CryptoStream) void {
             self.data.deinit(self.allocator);
+            self.received.deinit(self.allocator);
         }
 
-        pub fn append(self: *CryptoStream, data: []const u8) !void {
-            try self.data.appendSlice(self.allocator, data);
+        pub fn writeAt(self: *CryptoStream, frame_offset: u64, frame_data: []const u8) !void {
+            const frame_length: u64 = @intCast(frame_data.len);
+            const end_offset = std.math.add(u64, frame_offset, frame_length) catch {
+                return error.CryptoStreamLimitExceeded;
+            };
+            if (end_offset > max_crypto_stream_bytes) {
+                return error.CryptoStreamLimitExceeded;
+            }
+
+            const start: usize = @intCast(frame_offset);
+            const end: usize = @intCast(end_offset);
+            const old_len = self.data.items.len;
+
+            for (frame_data, start..) |byte, index| {
+                if (index < old_len and
+                    self.received.items[index] != 0 and
+                    self.data.items[index] != byte)
+                {
+                    return error.ConflictingCryptoData;
+                }
+            }
+
+            if (end > old_len) {
+                try self.data.resize(self.allocator, end);
+                self.received.resize(self.allocator, end) catch |err| {
+                    self.data.items.len = old_len;
+                    return err;
+                };
+                @memset(self.data.items[old_len..end], 0);
+                @memset(self.received.items[old_len..end], 0);
+            }
+
+            for (frame_data, start..) |byte, index| {
+                if (self.received.items[index] != 0) continue;
+
+                self.data.items[index] = byte;
+                self.received.items[index] = 1;
+            }
+
+            while (self.offset < self.received.items.len and self.received.items[@intCast(self.offset)] != 0) {
+                self.offset += 1;
+            }
         }
 
         pub fn getData(self: *const CryptoStream) []const u8 {
-            return self.data.items;
+            return self.data.items[0..@intCast(self.offset)];
         }
     };
 
@@ -65,19 +113,22 @@ pub const QuicHandshake = struct {
         quic_conn: *connection.QuicConnection,
         local_conn_id: []u8,
         remote_conn_id: []u8,
-    ) QuicHandshake {
+    ) !QuicHandshake {
         // Initialize crypto streams
         // Initial stream: stream ID 0 (client) or 1 (server)
         // Handshake stream: stream ID 2 (client) or 3 (server)
         const initial_stream_id: u64 = 1; // Server initial crypto stream
         const handshake_stream_id: u64 = 3; // Server handshake crypto stream
 
+        var initial_crypto_stream = try CryptoStream.init(allocator, initial_stream_id);
+        errdefer initial_crypto_stream.deinit();
+
         return QuicHandshake{
             .state = .idle,
             .quic_conn = quic_conn,
             .allocator = allocator,
-            .initial_crypto_stream = CryptoStream.init(allocator, initial_stream_id),
-            .handshake_crypto_stream = CryptoStream.init(allocator, handshake_stream_id),
+            .initial_crypto_stream = initial_crypto_stream,
+            .handshake_crypto_stream = try CryptoStream.init(allocator, handshake_stream_id),
             .local_conn_id = local_conn_id,
             .remote_conn_id = remote_conn_id,
         };
@@ -104,9 +155,7 @@ pub const QuicHandshake = struct {
 
         // Process each CRYPTO frame
         for (crypto_frames.items) |frame| {
-            // Append CRYPTO frame data to initial crypto stream at correct offset
-            // TODO: Handle offset properly (reassemble fragmented TLS messages)
-            try self.initial_crypto_stream.append(frame.data);
+            try self.initial_crypto_stream.writeAt(frame.offset, frame.data);
 
             // Initialize TLS connection if not already done
             if (self.tls_conn == null and ssl != null) {
@@ -216,9 +265,7 @@ pub const QuicHandshake = struct {
 
         // Process each CRYPTO frame
         for (crypto_frames.items) |frame| {
-            // Append to handshake crypto stream at correct offset
-            // TODO: Handle offset properly (reassemble fragmented TLS messages)
-            try self.handshake_crypto_stream.append(frame.data);
+            try self.handshake_crypto_stream.writeAt(frame.offset, frame.data);
 
             // Feed to TLS
             // TODO: Re-enable when PicoTLS integration is complete
@@ -273,3 +320,32 @@ pub const QuicHandshake = struct {
         handshake,
     };
 };
+
+test "CRYPTO stream reassembles offsets and deduplicates retransmissions" {
+    var stream = try QuicHandshake.CryptoStream.init(std.testing.allocator, 0);
+    defer stream.deinit();
+
+    try stream.writeAt(4, "ef");
+    try std.testing.expectEqual(@as(usize, 0), stream.getData().len);
+
+    try stream.writeAt(0, "abcd");
+    try std.testing.expectEqualSlices(u8, "abcdef", stream.getData());
+
+    const allocated_len = stream.data.items.len;
+    try stream.writeAt(0, "abcdef");
+    try std.testing.expectEqual(allocated_len, stream.data.items.len);
+    try std.testing.expectEqualSlices(u8, "abcdef", stream.getData());
+}
+
+test "CRYPTO stream rejects conflicts and oversized offsets" {
+    var stream = try QuicHandshake.CryptoStream.init(std.testing.allocator, 0);
+    defer stream.deinit();
+
+    try stream.writeAt(0, "client hello");
+    try std.testing.expectError(error.ConflictingCryptoData, stream.writeAt(0, "Client hello"));
+    try std.testing.expectError(
+        error.CryptoStreamLimitExceeded,
+        stream.writeAt(QuicHandshake.max_crypto_stream_bytes, "x"),
+    );
+    try std.testing.expect(stream.data.items.len <= QuicHandshake.max_crypto_stream_bytes);
+}

@@ -276,13 +276,7 @@ fn handleQuicPacket(
         return;
     };
 
-    const remote_conn_id = switch (parsed) {
-        .long => |p| p.src_conn_id,
-        .short => |p| p.dest_conn_id,
-    };
-
-    // Get or create connection
-    const conn = try quic_server.getOrCreateConnection(remote_conn_id, client_ip);
+    const conn = try quic_server.getConnectionForPacket(parsed, client_ip);
 
     // Process packet
     try conn.processPacket(data, quic_server.ssl_ctx);
